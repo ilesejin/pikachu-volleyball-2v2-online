@@ -1,5 +1,10 @@
 /** Product text only; names, chat messages and network packets are never translated. */
 export const ZH_MESSAGES = {
+  Spectator: '觀戰者',
+  Spectating: '觀戰中',
+  'Everyone must select a slot or Spectator, with at least one active player.':
+    '所有人必須選擇位置或觀戰，並至少有一位操控球員的玩家。',
+  'Spectating is available only in solo rooms.': '僅單人房間支援觀戰。',
   Classic: '經典',
   Crown: '皇冠',
   Headphones: '耳機',
@@ -387,6 +392,10 @@ const REPLAY_KO = {
   'Deploy the updated Firestore rules before transferring host.':
     '방장을 위임하기 전에 갱신된 Firestore 규칙을 배포하세요.',
 
+  'Everyone must select a slot or Spectator, with at least one active player.':
+    '모든 참가자가 자리 또는 관전을 선택하고, 최소 한 명은 플레이해야 합니다.',
+  'Spectating is available only in solo rooms.':
+    '관전은 솔로 방에서만 가능합니다.',
   'Invalid room visibility.': '올바르지 않은 방 공개 설정입니다.',
   'This room is private. Find another Quick Match room.':
     '비공개 방입니다. 다른 빠른 대전 방을 찾아 주세요.',

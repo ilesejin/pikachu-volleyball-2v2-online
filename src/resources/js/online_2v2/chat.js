@@ -70,6 +70,7 @@ export class RoomChat {
       name: names[speaker],
       speaker,
       slots,
+      ...(member.spectator ? { spectator: true } : {}),
       text,
       position: {
         top: 20 + 30 * this.random(),

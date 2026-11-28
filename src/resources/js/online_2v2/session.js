@@ -171,6 +171,8 @@ export class OnlineMatch {
     this.peerSequences = new Map();
     this.earlyInputs = [];
     this.localSlots = [];
+    this.observing = false;
+    this.spectatorSequence = 0;
     this.matchSlots = null;
     this.keyboards = [];
     this.controlStyle = 'standard';
@@ -306,7 +308,7 @@ export class OnlineMatch {
       throw new Error('Apply the connection layout before starting.');
     if (!lobbyReady(this.room.data))
       throw new Error(
-        'Every joined player must select a slot before starting.'
+        'Everyone must select a slot or Spectator, with at least one active player.'
       );
     this.room.data = await this.room.store.beginMatch(
       this.room.id,
@@ -326,6 +328,7 @@ export class OnlineMatch {
       members: this.room.data.members,
     });
     if (!this.lockstep) this.sendState();
+    else this.sendSpectatorState();
     this.notify();
   }
   refreshRoster() {
@@ -355,7 +358,12 @@ export class OnlineMatch {
       });
   }
   peerOpened(id) {
-    if (this.room.isHost && this.epoch && !this.lockstep) {
+    if (
+      this.room.isHost &&
+      this.epoch &&
+      this.room.data.members[id] &&
+      (!this.lockstep || this.room.data.members[id].spectator)
+    ) {
       this.room.send(id, {
         type: 'begin',
         epoch: this.epoch,
@@ -363,10 +371,13 @@ export class OnlineMatch {
         members: this.room.data.members,
         skins: this.skins,
       });
-      this.room.send(
-        id,
-        captureSnapshot(this.game, this.epoch, ++this.frame, this.phase)
-      );
+      if (this.lockstep) this.sendSpectatorState();
+      else
+        this.room.send(id, {
+          ...captureSnapshot(this.game, this.epoch, ++this.frame, this.phase),
+          settings: this.settings,
+          skins: this.skins,
+        });
     }
     this.refreshRoster();
     this.notify();
@@ -490,6 +501,7 @@ export class OnlineMatch {
       this.room.broadcast({ type: 'live-settings', epoch, settings: checked });
     this.applyLiveSettings(checked);
     if (!this.lockstep) this.sendState();
+    else this.sendSpectatorState();
     this.notify();
   }
   meshControl({
@@ -524,6 +536,7 @@ export class OnlineMatch {
       visual: captureSnapshot(this.game, this.epoch, driver.frame, this.phase),
     });
     driver.flushFuture();
+    this.sendSpectatorState();
     this.notify();
   }
   receiveMeshControl(id, message) {
@@ -540,8 +553,12 @@ export class OnlineMatch {
       !message.members ||
       !message.members[this.room.selfId] ||
       !message.members[this.room.data.hostId] ||
-      !Object.values(message.members).every((member) =>
-        validSlots(this.room.data.layout, member.slots)
+      !Object.entries(message.members).every(([uid, member]) =>
+        validSlots(
+          this.room.data.layout,
+          member.slots,
+          uid === this.room.data.hostId
+        )
       ) ||
       !validSnapshot(message.visual, this.epoch, -1) ||
       message.visual.frame !== message.frame ||
@@ -598,6 +615,7 @@ export class OnlineMatch {
       });
       this.restartInputPacing();
     } else this.sendState();
+    if (this.lockstep) this.sendSpectatorState();
     this.notify();
   }
   withRng(callback) {
@@ -617,6 +635,8 @@ export class OnlineMatch {
   initialize(settings, members) {
     this.stopInputTimer();
     this.lockstep = null;
+    this.observing = false;
+    this.spectatorSequence = 0;
     this.matchSlots = members[this.room.selfId].slots.slice();
     this.skins = slotSkins(members);
     this.rng =
@@ -639,10 +659,17 @@ export class OnlineMatch {
         epoch: this.epoch,
         selfId: this.room.selfId,
         hostId: this.room.data.hostId,
-        members,
+        members: Object.fromEntries(
+          Object.entries(members).filter(
+            ([id, member]) => id === this.room.data.hostId || !member.spectator
+          )
+        ),
         mesh: usesMesh(this.room.data),
         send: (id, packet) => this.room.send(id, packet),
-        broadcast: (packet) => this.room.broadcast(packet),
+        broadcast: (packet) => {
+          for (const id of this.lockstep.members.keys())
+            if (id !== this.room.selfId) this.room.send(id, packet);
+        },
         advance: (inputs, humans, frame) => {
           this.lastFrame = this.frame = frame;
           this.game.players.forEach((player, slot) => {
@@ -650,6 +677,7 @@ export class OnlineMatch {
           });
           inputs.forEach((input, slot) => this.inputs[slot].push(input));
           this.withRng(() => this.step());
+          this.sendSpectatorState();
           this.events = [];
         },
       });
@@ -694,7 +722,7 @@ export class OnlineMatch {
   }
   tick(fromInputTimer = false) {
     if (this.lockstep && !fromInputTimer) return;
-    if (!this.room || this.room.closed || !this.epoch) return;
+    if (!this.room || this.room.closed || !this.epoch || this.observing) return;
     // Do not consume a power-hit edge while the input pipeline is full.
     if (
       this.lockstep &&
@@ -750,7 +778,39 @@ export class OnlineMatch {
       this.phase,
       this.events.splice(0)
     );
-    this.room.broadcast(packet, true);
+    this.room.broadcast(
+      { ...packet, settings: this.settings, skins: this.skins },
+      true
+    );
+  }
+  sendSpectatorState() {
+    if (
+      !this.epoch ||
+      !this.room?.isHost ||
+      !this.lockstep ||
+      !this.room.data?.members
+    )
+      return;
+    const ids = Object.entries(this.room.data.members)
+      .filter(
+        ([id, member]) =>
+          id !== this.room.selfId && member.spectator && this.room.connected(id)
+      )
+      .map(([id]) => id);
+    if (!ids.length) return;
+    // Spectators never submit frame inputs or participate in pacing readiness.
+    const packet = {
+      ...captureSnapshot(
+        this.game,
+        this.epoch,
+        ++this.spectatorSequence,
+        this.phase,
+        this.events.slice()
+      ),
+      settings: this.settings,
+      skins: this.skins,
+    };
+    ids.forEach((id) => this.room.send(id, packet, true));
   }
   message(id, message) {
     if (!this.room || this.room.closed) return;
@@ -760,6 +820,7 @@ export class OnlineMatch {
       message.epoch !== this.epoch &&
       usesMesh(this.room.data) &&
       this.room.data.members[id] &&
+      (!this.room.data.members[id].spectator || id === this.room.data.hostId) &&
       typeof message.epoch === 'string' &&
       message.epoch.length <= 64 &&
       Number.isSafeInteger(message.generation) &&
@@ -810,7 +871,7 @@ export class OnlineMatch {
     if (this.room.isHost) {
       if (this.lockstep) return;
       const member = this.room.data.members[id];
-      if (!member || this.phase !== 'playing') return;
+      if (!member || member.spectator || this.phase !== 'playing') return;
       const inputs = ownedInputs(
         message,
         member.slots,
@@ -853,7 +914,10 @@ export class OnlineMatch {
           Array.isArray(message.skins) && message.skins.length === 4
             ? message.skins.slice()
             : slotSkins(message.members);
-        if (settings.synchronization === 'lockstep') {
+        this.observing =
+          this.room.data.layout === 'four' &&
+          !!this.room.data.members[this.room.selfId]?.spectator;
+        if (settings.synchronization === 'lockstep' && !this.observing) {
           if (
             !message.members ||
             !message.members[this.room.selfId] ||
@@ -880,6 +944,15 @@ export class OnlineMatch {
     }
     if (this.lockstep || !validSnapshot(message, this.epoch, this.lastFrame))
       return;
+    if (this.observing && message.settings) {
+      try {
+        const checked = matchSettings(message.settings);
+        if (!canUpdateLive(this.settings, checked)) return;
+        this.applyLiveSettings(checked);
+      } catch {
+        return;
+      }
+    }
     if (Array.isArray(message.skins) && message.skins.length === 4)
       this.skins = message.skins.slice();
     if (this.replay) this.replay.snapshot(message);
@@ -887,6 +960,10 @@ export class OnlineMatch {
     const phaseChanged = this.phase !== message.phase;
     this.phase = message.phase;
     this.applySnapshot(message);
+    if (this.observing)
+      this.game.view.game.scoreBoards.forEach(
+        (board) => (board.visible = !this.settings.practice)
+      );
     if (phaseChanged) this.notify();
   }
   applySnapshot(packet) {
@@ -948,6 +1025,7 @@ export class OnlineMatch {
     this.clearKeys();
     this.inputs.forEach((input) => input.reset());
     this.phase = 'idle';
+    this.observing = false;
     this.matchSlots = null;
     this.epoch = null;
     this.lockstep = null;

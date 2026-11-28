@@ -80,7 +80,14 @@ export class OnlineRoom {
       this.emit('creating', false);
     }
   }
-  async join(id, name, slots, expectedHost, quickMatch = false) {
+  async join(
+    id,
+    name,
+    slots,
+    expectedHost,
+    quickMatch = false,
+    allowSpectate = !quickMatch
+  ) {
     if (!this.closed) throw new Error('Leave the current room first.');
     this.emit('connecting', true);
     try {
@@ -113,6 +120,7 @@ export class OnlineRoom {
           name,
           slots,
           quickMatch,
+          allowSpectate,
           skins: this.callbacks.skins?.(entry.layout),
           compatibility: CLIENT_VERSION,
         };
@@ -168,7 +176,8 @@ export class OnlineRoom {
             !(
               this.handoff.stage === 'reconnecting' && this.data.members[id]
             )) ||
-          this.data.status !== 'lobby' ||
+          (this.data.status !== 'lobby' &&
+            !(this.data.layout === 'four' && this.data.status === 'playing')) ||
           this.peers.size >= 7
         ) {
           this.transport
@@ -441,7 +450,8 @@ export class OnlineRoom {
       !usesMesh(this.data) ||
       this.networkFault ||
       !this.connected(a) ||
-      !this.connected(b)
+      !this.connected(b) ||
+      !requiredPeers(this.data, a).includes(b)
     )
       return;
     this.networkFault = true;
@@ -893,6 +903,7 @@ export class OnlineRoom {
         visibility,
         member.skins
       );
+      if (member.spectator) await this.store.spectate();
       this.replay?.commitTakeover(true);
       this.subscribe();
     } catch (error) {

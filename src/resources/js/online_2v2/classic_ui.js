@@ -262,6 +262,13 @@ export function setUpClassicUI({
     }
   });
   $('cancel-slot').addEventListener('click', () => selectSlots([]));
+  $('select-spectator').addEventListener('click', async () => {
+    try {
+      await room.store.spectate();
+    } catch (error) {
+      $('status').textContent = translateMessage(error.message);
+    }
+  });
   let randomizing = false;
   $('randomize-slots').addEventListener('click', async () => {
     if (
@@ -339,6 +346,8 @@ export function setUpClassicUI({
       '(' +
       (packet.slots.length
         ? packet.slots.map((slot) => 'P' + (slot + 1)).join('+')
+        : packet.spectator
+        ? t('Spectator', '관전')
         : t('Lobby', '대기실')) +
       ')';
     const line = document.createElement('li');
@@ -582,6 +591,9 @@ export function setUpClassicUI({
         !!room.handoff;
       const choosing = connected && room.data.status === 'lobby';
       $('slot-selection-intro').hidden = $('slot-actions').hidden = !choosing;
+      $('select-spectator').hidden = !choosing || room.data.layout !== 'four';
+      $('select-spectator').disabled =
+        !choosing || !!room.handoff || !!me?.spectator;
       document.querySelectorAll('#roster .slot-choice').forEach((container) => {
         container.replaceChildren();
         container.hidden = !choosing;
@@ -643,7 +655,7 @@ export function setUpClassicUI({
             .append(button);
         }
         $('cancel-slot').disabled =
-          me.slots.length === 0 ||
+          (me.slots.length === 0 && !me.spectator) ||
           room.data.status !== 'lobby' ||
           !!room.handoff;
         for (const [id, member] of Object.entries(room.data.members)) {
@@ -653,6 +665,8 @@ export function setUpClassicUI({
             ' — ' +
             (member.slots.length
               ? member.slots.map((slot) => 'P' + (slot + 1)).join(' + ')
+              : member.spectator
+              ? t('Spectator', '관전')
               : t('Not assigned', '자리 미선택'));
           if (room.isHost && id !== room.selfId) {
             const remove = document.createElement('button');

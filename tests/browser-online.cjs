@@ -821,6 +821,224 @@ async function screenshot(page, name) {
     );
   const host = await tab(port);
 
+  if (process.env.PIKA_SPECTATOR_ONLY) {
+    assert.ok(matchmakingApp, 'A local Quick Match fixture is required');
+    const cases = [
+      ['lockstep', 'mesh', true],
+      ['lockstep', 'star', true],
+      ['host', 'mesh', false],
+      ['host', 'star', false],
+      ['lockstep', 'mesh', false],
+    ];
+    const noSave = (page) =>
+      page.ev(
+        'document.getElementById("auto-save-replay-checkbox").checked=false;document.getElementById("auto-save-replay-checkbox").dispatchEvent(new Event("change"))'
+      );
+    const enter = async (page, id) => {
+      await page.ev(
+        'document.getElementById("room-id").value=' + JSON.stringify(id)
+      );
+      await click(page, 'join');
+      await page.until(
+        '!__volley.room.closed && __volley.room.data.members[__volley.room.selfId]?.connected'
+      );
+    };
+    for (const [synchronization, topology, hostWatches] of cases) {
+      await noSave(host);
+      await host.ev(
+        'document.getElementById("synchronization").value=' +
+          JSON.stringify(synchronization) +
+          ';document.getElementById("topology").value=' +
+          JSON.stringify(topology)
+      );
+      await click(host, 'create');
+      await host.until('!__volley.room.closed');
+      const roomCode = await host.ev('__volley.room.id');
+      const guest = await tab(port, 'ko');
+      await noSave(guest);
+      await enter(guest, roomCode);
+      await click(host, 'select-spectator');
+      await click(guest, 'select-spectator');
+      await guest.until(
+        '__volley.room.data.members[__volley.room.selfId].spectator===true'
+      );
+      assert.equal(
+        await host.ev('document.getElementById("start").disabled'),
+        true,
+        'All-spectator start blocked'
+      );
+      const player = hostWatches ? guest : host,
+        viewer = hostWatches ? host : guest;
+      await selectSlot(player, '0');
+      await host.until(
+        '__volley.room.ready() && !document.getElementById("start").disabled'
+      );
+      await click(host, 'start');
+      await host.until('__volley.session.phase==="playing"');
+      await guest.until('__volley.session.epoch!==null');
+      await host.until(
+        '__volley.session.' +
+          (synchronization === 'lockstep' ? 'lastFrame' : 'frame') +
+          '>35'
+      );
+      if (!hostWatches) {
+        assert.equal(await guest.ev('__volley.session.observing'), true);
+        assert.equal(
+          await guest.ev(
+            '__volley.session.lockstep===null && __volley.session.keyboards.length===0'
+          ),
+          true
+        );
+      } else
+        assert.equal(await host.ev('__volley.session.keyboards.length'), 0);
+      const epoch = await host.ev('__volley.session.epoch');
+      await host.ev('__volley.session.pause()');
+      await guest.until('__volley.session.phase==="paused"');
+      await host.ev(
+        '__volley.session.updateLiveSettings({...__volley.session.settings,fps:20,practice:true})'
+      );
+      await guest.until(
+        '__volley.session.settings.fps===20 && __volley.game.isPracticeMode'
+      );
+      await host.ev('__volley.session.pause()');
+      await guest.until('__volley.session.phase==="playing"');
+      await host.ev(
+        '__volley.room.store.request("visibility",{value:"public"})'
+      );
+      await host.ev('__volley.roomActivity.sync(true)');
+      const late = await tab(port, 'zh');
+      await noSave(late);
+      assert.equal(
+        await late.ev('document.getElementById("allow-spectating").checked'),
+        false
+      );
+      await late.ev(
+        'document.getElementById("allow-spectating").checked=true;document.getElementById("allow-spectating").dispatchEvent(new Event("change"))'
+      );
+      await click(late, 'quick-match');
+      await late.until(
+        '!__volley.room.closed && __volley.room.data.members[__volley.room.selfId].spectator===true && __volley.session.lastFrame>2'
+      );
+      assert.equal(await late.ev('__volley.room.id'), roomCode);
+      assert.equal(
+        await late.ev(
+          '__volley.session.observing && !__volley.session.lockstep && __volley.session.keyboards.length===0'
+        ),
+        true
+      );
+      assert.equal(
+        await late.ev('__volley.room.peers.size'),
+        1,
+        'Viewer uses only host link'
+      );
+      assert.equal(
+        await host.ev('__volley.session.epoch'),
+        epoch,
+        'Late join does not restart'
+      );
+      await host.ev(
+        '__volley.room.store.request("visibility",{value:"private"})'
+      );
+      const fourth = await tab(port);
+      await noSave(fourth);
+      assert.equal(
+        await fourth.ev('document.getElementById("allow-spectating").checked'),
+        false,
+        'Room-code spectating does not require the Quick Match preference'
+      );
+      await enter(fourth, roomCode);
+      await fourth.until(
+        '__volley.session.lastFrame>2 && __volley.session.observing'
+      );
+      assert.equal(await fourth.ev('__volley.room.data.visibility'), 'private');
+      assert.deepEqual(
+        await fourth.ev(
+          '__volley.room.data.members[__volley.room.selfId].slots'
+        ),
+        []
+      );
+      assert.equal(await host.ev('__volley.session.epoch'), epoch);
+      assert.equal(
+        await host.ev('Object.keys(__volley.room.data.members).length'),
+        4
+      );
+      const extra = await tab(port);
+      await noSave(extra);
+      const refusal = await extra.ev(
+        '(async()=>{try{await __volley.room.join(' +
+          JSON.stringify(roomCode) +
+          ',["Extra"],[]);return "accepted";}catch(e){return e.message;}})()'
+      );
+      assert.match(refusal, /full/i);
+      await browser.send('Target.closeTarget', { targetId: extra.targetId });
+      await late.ev(
+        '__volley.game.physics.runEngineForNextFrame=()=>{throw Error("Spectator ran physics")};__volley.room.send(__volley.room.data.hostId,{type:"input",epoch:__volley.session.epoch,seq:9999,inputs:[{slot:0,xDirection:-1,yDirection:0,powerHit:1}]})'
+      );
+      const before = await host.ev(
+        '__volley.session.' +
+          (synchronization === 'lockstep' ? 'lastFrame' : 'frame')
+      );
+      await host.until(
+        '__volley.session.' +
+          (synchronization === 'lockstep' ? 'lastFrame' : 'frame') +
+          '>' +
+          String(before + 5)
+      );
+      assert.deepEqual(
+        await late.ev('__volley.room.data.members[__volley.room.selfId].slots'),
+        []
+      );
+      await late.ev(
+        '__volley.room.send(__volley.room.data.hostId,{type:"chat",text:"Watching safely",speaker:0})'
+      );
+      await host.until(
+        'document.getElementById("chat-log").textContent.includes("Watching safely")'
+      );
+      const replay = await late.ev('__volley.session.replay.text()');
+      assert.ok(
+        JSON.parse(replay).pack.events.some((e) => e.type === 'snapshot'),
+        'Spectator replay contains snapshots'
+      );
+      await screenshot(
+        late,
+        'spectator-' +
+          synchronization +
+          '-' +
+          topology +
+          '-' +
+          hostWatches +
+          '.png'
+      );
+      await click(host, 'back-lobby');
+      await late.until(
+        '__volley.room.data.status==="lobby" && __volley.session.epoch===null'
+      );
+      await selectSlot(late, '1');
+      assert.equal(
+        await late.ev(
+          '!!__volley.room.data.members[__volley.room.selfId].spectator'
+        ),
+        false
+      );
+      for (const page of [late, fourth, guest]) {
+        await click(page, 'leave');
+        await browser.send('Target.closeTarget', { targetId: page.targetId });
+      }
+      await click(host, 'leave');
+      console.log(
+        'Spectator case passed:',
+        synchronization,
+        topology,
+        'host watches:',
+        hostWatches
+      );
+    }
+    assert.equal(errors.length, 0, JSON.stringify(errors));
+    console.log(
+      'Solo spectators: readiness, one active player, spectator host, late Quick Match, capacity four, unchanged epoch, live settings, input isolation, chat, replays, and lobby role changes passed.'
+    );
+    return;
+  }
   if (process.env.PIKA_ROOM_ACTIVITY_ONLY) {
     assert.ok(
       matchmakingApp,

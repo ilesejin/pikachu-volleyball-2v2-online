@@ -44,6 +44,11 @@ export class RoomActivity {
       roomId: room.id,
       visibility: room.data.visibility || 'private',
       status: room.data.status,
+      ...(room.data.layout === 'four' &&
+      room.data.visibility === 'public' &&
+      room.data.status === 'playing'
+        ? { layout: 'four', members: Object.keys(room.data.members) }
+        : {}),
     };
   }
   start() {

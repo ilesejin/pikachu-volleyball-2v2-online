@@ -1,3 +1,4 @@
+import { localStorageWrapper } from '../offline_version_js/utils/local_storage_wrapper.js';
 import { RoomActivity, activityTransport } from './room_activity.js';
 import { CostumeLibrary, loadCostumeSheets } from './costumes.js';
 import { CostumeSelector, loadCostumes } from './costume_selector.js';
@@ -165,6 +166,7 @@ function slotsFromForm() {
 }
 function renderPositions() {
   $('pair-name-label').hidden = $('layout').value !== 'pairs';
+  $('allow-spectating-setting').hidden = $('layout').value !== 'four';
 }
 function updateSettingsForm(value) {
   $('court-width').value = value.courtWidth;
@@ -309,14 +311,21 @@ function update(error) {
   const me = data.members[room.selfId];
   $('my-positions').textContent =
     text('You control: ', '조작 선수: ') +
-    (me ? me.slots.map((slot) => 'P' + (slot + 1)).join(' + ') : '—');
+    (me?.spectator
+      ? text('Spectator', '관전')
+      : me
+      ? me.slots.map((slot) => 'P' + (slot + 1)).join(' + ')
+      : '—');
   const phase = {
     idle: text('Lobby', '대기실'),
     playing: text('Playing', '경기 중'),
     paused: text('Paused by host', '방장이 일시정지함'),
     finished: text('Match finished', '경기 종료'),
   }[session.phase];
-  $('phase').textContent = phase;
+  $('phase').textContent =
+    me?.spectator && session.phase === 'playing'
+      ? text('Spectating', '관전 중')
+      : phase;
   $('pause').disabled = busy || !session.epoch || session.phase === 'finished';
   $('pause').textContent =
     session.phase === 'paused'
@@ -394,6 +403,7 @@ function makeRoom(store) {
           session.message(id, message);
       },
       peerClosed: (id) => session.peerClosed(id),
+      admitted: (id) => session.peerOpened(id),
       ended: () => {
         session.stop();
         status(
@@ -676,6 +686,14 @@ async function boot() {
     renderPositions();
     costumeUI.update();
   });
+  $('allow-spectating').checked =
+    localStorageWrapper.get('allowSpectating') === 'true';
+  $('allow-spectating').addEventListener('change', () =>
+    localStorageWrapper.set(
+      'allowSpectating',
+      String($('allow-spectating').checked)
+    )
+  );
   $('quick-match').addEventListener('click', () =>
     run(async () => {
       await updates.ensureCurrent();
@@ -683,6 +701,8 @@ async function boot() {
         name: namesFromForm(),
         layout: $('layout').value,
         settings: settingsFromForm(),
+        allowSpectate:
+          $('layout').value === 'four' && $('allow-spectating').checked,
       });
     })
   );
@@ -725,7 +745,16 @@ async function boot() {
       $('layout').value = data.layout;
       renderPositions();
       status(text('Connecting to the host…', '방장에게 연결 중…'));
-      await room.join(id, namesFromForm(), slotsFromForm());
+      // Invitation/code joins may spectate an ongoing solo match, including
+      // private rooms, independently of the Quick Match spectating preference.
+      await room.join(
+        id,
+        namesFromForm(),
+        slotsFromForm(),
+        undefined,
+        false,
+        true
+      );
       update();
     }, true);
   $('join').addEventListener('click', join);

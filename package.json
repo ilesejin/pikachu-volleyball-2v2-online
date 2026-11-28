@@ -14,7 +14,8 @@
     "pretest": "node scripts/sync-offline-engine.cjs",
     "sync:offline": "node scripts/sync-offline-engine.cjs",
     "check:offline": "node scripts/sync-offline-engine.cjs --check",
-    "test:rooms": "webpack --config webpack.dev.js && node tests/browser-room-activity.cjs"
+    "test:rooms": "webpack --config webpack.dev.js && node tests/browser-room-activity.cjs",
+    "test:spectator": "webpack --config webpack.dev.js && node tests/browser-spectator.cjs"
   },
   "repository": {
     "type": "git",

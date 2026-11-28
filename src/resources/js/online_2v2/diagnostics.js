@@ -450,9 +450,10 @@ export class NetworkDiagnostics {
     rows = rows.map((row) => ({
       ...row,
       used:
-        (lockstep && mesh) ||
-        row.source === room.data.hostId ||
-        row.peerId === room.data.hostId,
+        requiredPeers(room.data, row.source).includes(row.peerId) &&
+        ((lockstep && mesh) ||
+          row.source === room.data.hostId ||
+          row.peerId === room.data.hostId),
     }));
     const relevant = rows.filter(
       (row) =>
@@ -461,11 +462,14 @@ export class NetworkDiagnostics {
     const average = relevant.length
       ? Math.max(...relevant.map((row) => row.average))
       : null;
-    const participants = Object.keys(room.data.members).length;
-    const expected =
-      lockstep && mesh
-        ? (participants * (participants - 1)) / 2
-        : participants - 1;
+    const edges = new Set();
+    for (const id of Object.keys(room.data.members)) {
+      for (const peer of requiredPeers(room.data, id)) {
+        if (lockstep || id === room.data.hostId || peer === room.data.hostId)
+          edges.add([id, peer].sort().join(':'));
+      }
+    }
+    const expected = edges.size;
     const unavailable = Math.max(0, expected - relevant.length);
     const elapsed = this.wait
       ? Math.max(

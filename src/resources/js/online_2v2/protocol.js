@@ -64,8 +64,13 @@ export function usesMesh(data) {
   return data.layout === 'four' && data.settings.topology === 'mesh';
 }
 export function requiredPeers(data, selfId) {
-  if (usesMesh(data) || selfId === data.hostId)
+  if (selfId === data.hostId)
     return Object.keys(data.members).filter((id) => id !== selfId);
+  if (usesMesh(data) && !data.members[selfId]?.spectator)
+    return Object.keys(data.members).filter(
+      (id) =>
+        id !== selfId && (id === data.hostId || !data.members[id].spectator)
+    );
   return [data.hostId];
 }
 export function connectionKey(data, a, b) {
@@ -108,14 +113,20 @@ export function randomizedPositions(data, chooseIndex = randomIndex) {
           [2, 3],
         ]
       : [[0], [1], [2], [3]];
-  const ids = Object.keys(data.members);
+  const ids = Object.keys(data.members).filter(
+    (id) => !data.members[id].spectator
+  );
   if (!['four', 'pairs'].includes(data.layout) || ids.length > choices.length)
     throw new Error('Invalid lobby arrangement.');
   for (let i = choices.length - 1; i > 0; i--) {
     const j = chooseIndex(i + 1);
     [choices[i], choices[j]] = [choices[j], choices[i]];
   }
-  const members = {};
+  const members = Object.fromEntries(
+    Object.entries(data.members)
+      .filter(([, member]) => member.spectator)
+      .map(([id, member]) => [id, { ...member, slots: [] }])
+  );
   const seats = ['', '', '', ''];
   ids.forEach((id, index) => {
     const slots = choices[index];
@@ -211,7 +222,12 @@ export function lobbyReady(data) {
     Object.keys(data.members).length >= 2 &&
     (data.layout !== 'pairs' || Object.keys(data.members).length === 2) &&
     Object.values(data.members).every((member) =>
-      validSlots(data.layout, member.slots)
+      member.spectator
+        ? data.layout === 'four' && member.slots.length === 0
+        : validSlots(data.layout, member.slots)
+    ) &&
+    Object.values(data.members).some(
+      (member) => !member.spectator && member.slots.length > 0
     )
   );
 }

@@ -141,12 +141,12 @@ test('pair admission preserves teams, limits capacity, and locks selection durin
   assert.deepEqual(room.data.members.guest.names, ['A', 'B']);
 });
 test('failed rendezvous changes do not publish a false room transition', async () => {
-  const { room, store } = await fixture();
-  await store.selectSlots('room', 'host', [0]);
+  const { room, store } = await fixture('pairs');
+  await store.selectSlots('room', 'host', [0, 1]);
   await store.enqueue('guest', 'claim', {
     compatibility: clientVersion.CLIENT_VERSION,
     name: 'Guest',
-    slots: [1],
+    slots: [2, 3],
   });
   await store.networkReady('room', 'guest', 0, true);
   room.transport.unpublish = async () => {
@@ -460,4 +460,105 @@ test('costumes are per-local-player lobby metadata and duplicate choices are all
     store.enqueue('a', 'skin', { index: 0, skinId: 'scarf' }),
     /only available in the lobby/
   );
+});
+
+test('solo spectators are explicitly ready, reserve no slot, survive randomization, and permit one active player', async () => {
+  const { room, store, calls } = await fixture();
+  await store.enqueue('viewer', 'claim', {
+    compatibility: clientVersion.CLIENT_VERSION,
+    name: 'Viewer',
+    slots: [],
+  });
+  await store.enqueue('viewer', 'spectate', {});
+  await store.networkReady(room.id, 'viewer', 0, true);
+  assert.equal(protocol.lobbyReady(room.data), false);
+  await store.spectate();
+  assert.equal(protocol.lobbyReady(room.data), false);
+  await assert.rejects(store.beginMatch(room.id, 'host', {}), /active player/);
+  await store.selectSlots(room.id, 'host', [0]);
+  assert.equal(protocol.lobbyReady(room.data), true);
+  await store.randomizeSlots();
+  assert.equal(room.data.members.viewer.spectator, true);
+  assert.deepEqual(room.data.members.viewer.slots, []);
+  assert.equal(room.data.seats.filter(Boolean).length, 1);
+  await store.beginMatch(room.id, 'host', {});
+  assert.equal(room.data.status, 'playing');
+  assert.equal(
+    calls.length,
+    1,
+    'Solo rendezvous stays available without lifecycle rewrites'
+  );
+  await assert.rejects(
+    store.enqueue('late', 'claim', {
+      compatibility: clientVersion.CLIENT_VERSION,
+      name: 'Late',
+      slots: [],
+      allowSpectate: false,
+    }),
+    /started/
+  );
+  assert.equal(room.data.visibility, 'private');
+  await assert.rejects(
+    store.enqueue('late', 'claim', {
+      compatibility: clientVersion.CLIENT_VERSION,
+      name: 'Late',
+      slots: [],
+      allowSpectate: true,
+      quickMatch: true,
+    }),
+    /private/
+  );
+  await store.enqueue('late', 'claim', {
+    compatibility: clientVersion.CLIENT_VERSION,
+    name: 'Late',
+    slots: [2],
+    allowSpectate: true,
+  });
+  assert.equal(room.data.members.late.spectator, true);
+  assert.deepEqual(room.data.members.late.slots, []);
+  await assert.rejects(
+    store.enqueue('late', 'selectSlots', { slots: [2] }),
+    /lobby/
+  );
+  await store.enqueue('last', 'claim', {
+    compatibility: clientVersion.CLIENT_VERSION,
+    name: 'Last',
+    slots: [],
+    allowSpectate: true,
+  });
+  await assert.rejects(
+    store.enqueue('fifth', 'claim', {
+      compatibility: clientVersion.CLIENT_VERSION,
+      name: 'Fifth',
+      slots: [],
+      allowSpectate: true,
+    }),
+    /full/
+  );
+  await store.update(room.id, { status: 'lobby' });
+  await store.enqueue('viewer', 'selectSlots', { slots: [] });
+  assert.equal(room.data.members.viewer.spectator, undefined);
+  assert.equal(protocol.lobbyReady(room.data), false);
+  const duo = await fixture('pairs');
+  await assert.rejects(duo.store.spectate(), /solo/);
+});
+
+test('spectators require only the host connection and do not add player mesh links', () => {
+  const { requiredPeers } = load('online_2v2/protocol.js', ['requiredPeers'], {
+    DOUBLES_CONFIG,
+  });
+  const data = {
+    layout: 'four',
+    hostId: 'host',
+    settings: { topology: 'mesh' },
+    members: {
+      host: { spectator: true },
+      a: { slots: [0] },
+      b: { slots: [1] },
+      viewer: { spectator: true },
+    },
+  };
+  assert.deepEqual(requiredPeers(data, 'host'), ['a', 'b', 'viewer']);
+  assert.deepEqual(requiredPeers(data, 'a'), ['host', 'b']);
+  assert.deepEqual(requiredPeers(data, 'viewer'), ['host']);
 });

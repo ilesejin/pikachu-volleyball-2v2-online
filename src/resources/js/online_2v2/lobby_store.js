@@ -118,15 +118,27 @@ export class LobbyStore {
     const host = actor === data.hostId;
     if (
       !host &&
-      !['claim', 'selectSlots', 'rename', 'remove', 'skin'].includes(action)
+      ![
+        'claim',
+        'selectSlots',
+        'spectate',
+        'rename',
+        'remove',
+        'skin',
+      ].includes(action)
     )
       throw new Error('Only the host can change this setting.');
     if (action !== 'claim' && !data.members[actor])
       throw new Error('Join the lobby first.');
-    if (action === 'claim' && data.status !== 'lobby')
+    const watchingJoin =
+      action === 'claim' &&
+      data.layout === 'four' &&
+      data.status === 'playing' &&
+      args.allowSpectate === true;
+    if (action === 'claim' && data.status !== 'lobby' && !watchingJoin)
       throw new Error('The match has started or the room has closed.');
     if (
-      ['claim', 'selectSlots', 'rename', 'randomizeSlots', 'skin'].includes(
+      ['selectSlots', 'spectate', 'rename', 'randomizeSlots', 'skin'].includes(
         action
       ) &&
       data.status !== 'lobby'
@@ -148,9 +160,10 @@ export class LobbyStore {
         names,
         skins: playerSkins(args.skins, data.layout),
         slots: [],
+        ...(watchingJoin ? { spectator: true } : {}),
         connected: false,
       };
-      args.slots = args.slots || [];
+      args.slots = watchingJoin ? [] : args.slots || [];
     }
     if (action === 'claim' || action === 'selectSlots') {
       if (!validSlots(data.layout, args.slots, true))
@@ -161,10 +174,17 @@ export class LobbyStore {
         )
       )
         throw new Error('That position is already occupied.');
+      if (!watchingJoin) delete data.members[actor].spectator;
       data.members[actor].slots = args.slots;
       data.seats = data.seats.map((owner, slot) =>
         args.slots.includes(slot) ? actor : owner === actor ? '' : owner
       );
+    } else if (action === 'spectate') {
+      if (data.layout !== 'four')
+        throw new Error('Spectating is available only in solo rooms.');
+      data.members[actor].slots = [];
+      data.members[actor].spectator = true;
+      data.seats = data.seats.map((owner) => (owner === actor ? '' : owner));
     } else if (action === 'skin') {
       const skins = playerSkins(data.members[actor].skins, data.layout);
       if (
@@ -192,7 +212,10 @@ export class LobbyStore {
         wasMember &&
         data.layout === 'four' &&
         data.status === 'playing' &&
-        Object.keys(data.members).length === 1
+        (Object.keys(data.members).length < 2 ||
+          !Object.values(data.members).some(
+            (member) => member.slots.length > 0
+          ))
       )
         data.status = 'lobby';
     } else if (action === 'visibility') {
@@ -219,7 +242,7 @@ export class LobbyStore {
         );
       if (!lobbyReady(data))
         throw new Error(
-          'Every joined player must select a slot before starting.'
+          'Everyone must select a slot or Spectator, with at least one active player.'
         );
       if (Object.values(data.members).some((member) => !member.connected))
         throw new Error('Wait for all players to connect before starting.');
@@ -258,7 +281,7 @@ export class LobbyStore {
     } else if (!['claim', 'selectSlots'].includes(action))
       throw new Error('Invalid lobby request.');
     // Complete rendezvous changes before publishing a state transition to peers.
-    if (room.data.status !== data.status) {
+    if (room.data.status !== data.status && data.layout !== 'four') {
       if (data.status === 'lobby') await room.transport.publish(room.id, data);
       else await room.transport.unpublish(room.id);
     }
@@ -273,6 +296,7 @@ export class LobbyStore {
     }
     data.stateVersion = (room.data.stateVersion || 0) + 1;
     room.publishData(data);
+    if (action === 'claim') room.emit?.('admitted', actor);
     return data;
   }
   receive(id, message) {
@@ -349,6 +373,9 @@ export class LobbyStore {
   }
   selectSlots(id, clientId, slots) {
     return this.request('selectSlots', { slots });
+  }
+  spectate() {
+    return this.request('spectate');
   }
   randomizeSlots() {
     return this.request('randomizeSlots');

@@ -17,13 +17,18 @@ export class QuickMatch {
     this.advertised = null;
     this.publishTail = Promise.resolve();
   }
-  async start({ name, layout, settings }) {
+  async start({ name, layout, settings, allowSpectate = false }) {
     if (!this.room.closed || this.active)
       throw new Error('Leave the current room or search first.');
     const generation = ++this.generation;
     this.active = true;
     this.changed();
-    this.options = { layout };
+    this.options = {
+      layout,
+      ...(layout === 'four' && allowSpectate === true
+        ? { allowSpectate: true }
+        : {}),
+    };
     try {
       while (this.active && generation === this.generation) {
         const result = await this.request({ action: 'find', ...this.options });
@@ -45,7 +50,8 @@ export class QuickMatch {
               name,
               slots,
               result.hostId,
-              true
+              true,
+              !!this.options.allowSpectate
             );
         } catch (error) {
           if (

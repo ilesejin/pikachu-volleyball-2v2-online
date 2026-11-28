@@ -9,10 +9,17 @@ const source = fs
   )
   .replace(/^import[\s\S]*?from ['"][^'"]+['"];?\r?\n/gm, '')
   .replace(/export /g, '');
-const requiredPeers = (data, id) =>
-  data.settings.topology === 'mesh' || id === data.hostId
-    ? Object.keys(data.members).filter((peer) => peer !== id)
-    : [data.hostId];
+const protocol = fs
+  .readFileSync(
+    path.join(__dirname, '../src/resources/js/online_2v2/protocol.js'),
+    'utf8'
+  )
+  .replace(/^import[^;]+;\r?\n/gm, '')
+  .replace(/export /g, '');
+const requiredPeers = Function(
+  'DOUBLES_CONFIG',
+  protocol + ';return requiredPeers;'
+)({});
 const { NetworkDiagnostics } = Function(
   'requiredPeers',
   source + ';return {NetworkDiagnostics};'
@@ -302,4 +309,14 @@ test('admission is completed before probing and a newer reply supersedes an olde
   const row = f.diagnostics.localLinks().find((x) => x.peerId === 'a');
   assert.equal(row.average, 42);
   assert.equal(row.noResponse, false);
+});
+
+test('spectators only add their host edge to mesh diagnostics', () => {
+  const f = fixture();
+  f.room.data.members.c = { slots: [], spectator: true };
+  assert.equal(f.diagnostics.snapshot().expected, 4);
+  f.room.data.members.b = { slots: [], spectator: true };
+  assert.equal(f.diagnostics.snapshot().expected, 3);
+  f.room.data.members.host = { slots: [], spectator: true };
+  assert.equal(f.diagnostics.snapshot().expected, 3);
 });

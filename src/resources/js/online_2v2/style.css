@@ -301,7 +301,12 @@ summary:focus-visible {
   gap: 10px;
   margin: 12px 0;
 }
+#select-spectator {
+  min-width: 8em;
+  white-space: nowrap;
+}
 #roster .slot-choice button,
+#select-spectator,
 #cancel-slot,
 #save-names,
 #lobby-participants button {
