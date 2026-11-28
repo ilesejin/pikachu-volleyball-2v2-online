@@ -45,7 +45,7 @@ export function restoreCheckpoint(game, inputs, checkpoint) {
   );
   return checkpoint.rng ? seedrandom.alea('', { state: checkpoint.rng }) : null;
 }
-export function validCheckpoint(value, game) {
+export function validCheckpoint(value, game, { allowUnseeded = false } = {}) {
   return (
     !!value &&
     value.values &&
@@ -69,7 +69,10 @@ export function validCheckpoint(value, game) {
     value.clouds.length === 10 &&
     value.wave &&
     value.ball &&
-    value.rng &&
-    ['c', 's0', 's1', 's2'].every((key) => Number.isFinite(value.rng[key]))
+    ((allowUnseeded && value.rng === null) ||
+      (value.rng &&
+        ['c', 's0', 's1', 's2'].every((key) =>
+          Number.isFinite(value.rng[key])
+        )))
   );
 }

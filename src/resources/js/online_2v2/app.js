@@ -380,7 +380,22 @@ function makeRoom(store) {
       beforeHostTransfer: () => quickMatch?.sync(),
       hostTransferred: () =>
         status(text('Host transferred.', '방장을 변경했습니다.')),
-      networkReset: () => session.stop(),
+      networkReset: () =>
+        room.migrating ? session.holdMigration() : session.stop(),
+      migrationCapture: () => session.captureMigration(),
+      migrationFrame: () => session.frame,
+      migrationEpoch: () => session.epoch,
+      migrationValid: (state) => session.validMigration(state),
+      migrationHold: () => {
+        session.holdMigration();
+        status(text('Changing host…', '방장을 변경하는 중…'));
+      },
+      migrationRestore: (state, epoch) =>
+        session.restoreMigration(state, epoch),
+      migrationDone: () => {
+        session.restartInputPacing();
+        update();
+      },
       change: () => {
         if (session.epoch && room.data.status === 'lobby') session.stop();
         session.refreshRoster();
@@ -402,10 +417,31 @@ function makeRoom(store) {
         if (!classicUI || !classicUI.chat.receive(id, message))
           session.message(id, message);
       },
-      peerClosed: (id) => session.peerClosed(id),
+      peerClosed: (id) => {
+        if (room.migrating) {
+          room.migration.failed(
+            new Error('A participant disconnected during host migration.')
+          );
+          return;
+        }
+        if (!room.isHost && id === room.data.hostId && room.migration?.lost())
+          return;
+        session.peerClosed(id);
+      },
       admitted: (id) => session.peerOpened(id),
       ended: () => {
         session.stop();
+        if (room.migration?.failure) {
+          status(
+            text(
+              'Host migration failed. Rejoin the room.',
+              '방장 변경에 실패했습니다. 방에 다시 참가해 주세요.'
+            ),
+            true
+          );
+          update();
+          return;
+        }
         status(
           text(
             'The room closed or you left the room.',
@@ -767,8 +803,8 @@ async function boot() {
   $('leave').addEventListener('click', () =>
     run(async () => {
       if (quickMatch.active) await quickMatch.stop();
-      session.stop();
       await room.leave();
+      session.stop();
       renderPositions();
       status(text('Left the room.', '방에서 나왔습니다.'));
     })

@@ -39,11 +39,22 @@ async function client() {
     'signals-' + clients.length + '-' + Date.now()
   );
   const login = auth.getAuth(instance);
-  auth.connectAuthEmulator(login, 'http://127.0.0.1:9099', {
-    disableWarnings: true,
-  });
+  auth.connectAuthEmulator(
+    login,
+    'http://' + (process.env.FIREBASE_AUTH_EMULATOR_HOST || '127.0.0.1:9099'),
+    {
+      disableWarnings: true,
+    }
+  );
   const database = db.getFirestore(instance);
-  db.connectFirestoreEmulator(database, '127.0.0.1', 8085);
+  const endpoint = new URL(
+    'http://' + (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8085')
+  );
+  db.connectFirestoreEmulator(
+    database,
+    endpoint.hostname,
+    Number(endpoint.port)
+  );
   await auth.signInAnonymously(login);
   const store = new SignalingStore();
   store.db = database;
@@ -184,14 +195,42 @@ const denied = (action) =>
   );
   await denied(db.updateDoc(outsider.store.room(id), { hostId: outsider.uid }));
   await denied(db.updateDoc(host.store.room(id), { hostId: '' }));
+  await host.store.configureBackup(id, [host.uid, guest.uid], guest.uid);
   await host.store.transferHost(id, guest.uid);
   assert.equal((await guest.store.peek(id)).hostId, guest.uid);
   await denied(host.store.unpublish(id));
   await assert.rejects(host.store.transferHost(id, host.uid), /owner changed/);
-  await guest.store.publish(id, { hostId: guest.uid, layout: 'four' });
+  await guest.store.configureBackup(id, [guest.uid, host.uid], host.uid);
   await guest.store.transferHost(id, host.uid);
   assert.equal((await host.store.peek(id)).hostId, host.uid);
-  await host.store.close(id);
+  await host.store.configureBackup(id, [host.uid, guest.uid], guest.uid);
+  const beforeRecovery = await guest.store.peek(id);
+  await assert.rejects(
+    outsider.store.claimHost(id, beforeRecovery),
+    /designated backup/
+  );
+  await denied(
+    db.updateDoc(outsider.store.room(id), {
+      hostId: guest.uid,
+      term: beforeRecovery.term + 1,
+      members: [guest.uid],
+      backupId: '',
+    })
+  );
+  const recovered = await guest.store.claimHost(id, beforeRecovery);
+  assert.equal(recovered.hostId, guest.uid);
+  assert.equal(recovered.term, beforeRecovery.term + 1);
+  assert.deepEqual(recovered.members, [guest.uid]);
+  assert.equal(
+    (await host.store.claimHost(id, beforeRecovery)).hostId,
+    guest.uid
+  );
+  await denied(host.store.unpublish(id));
+  await denied(
+    db.updateDoc(outsider.store.room(id), { backupId: outsider.uid })
+  );
+  await denied(db.updateDoc(guest.store.room(id), { term: 0 }));
+  await guest.store.close(id);
   console.log(
     'v5 signaling rules: authenticated ownership, endpoint isolation, host query, ICE permissions, cleanup after unpublish, and same-code reopening passed.'
   );

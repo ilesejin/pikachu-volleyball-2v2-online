@@ -1,5 +1,9 @@
 /** Product text only; names, chat messages and network packets are never translated. */
 export const ZH_MESSAGES = {
+  '%NAME% joined the room.': '%NAME% 加入了房間。',
+  '%NAME% left the room.': '%NAME% 離開了房間。',
+  'Changing host…': '正在更換房主…',
+  'Host migration failed. Rejoin the room.': '房主轉移失敗，請重新加入房間。',
   Spectator: '觀戰者',
   Spectating: '觀戰中',
   'Everyone must select a slot or Spectator, with at least one active player.':

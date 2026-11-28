@@ -43,6 +43,7 @@ export class HostTransfer {
   }
   async perform(targetId) {
     this.validate(targetId);
+    await this.room.migration?.tail;
     const r = this.room,
       token = crypto.randomUUID();
     const ids = Object.keys(r.data.members).filter((id) => id !== r.selfId);
@@ -184,6 +185,7 @@ export class HostTransfer {
     const r = this.room;
     if (
       r.handoff?.stage === 'reconnecting' &&
+      !r.handoff.migration &&
       r.ready() &&
       Object.values(r.data.members).every((member) => member.connected)
     ) {

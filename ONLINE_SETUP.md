@@ -36,7 +36,7 @@ Firestore now stores only a small join entry (`schema`, `hostId`, `layout`, `sta
 
 A guest reads the join entry and creates its own authenticated signaling request. After the host connection opens, it requests admission over WebRTC. Both endpoints acknowledge opening and finish pending candidate writes before the host removes the temporary offers, answers, candidates, and listeners. Only the three host links in a four-browser room use Firestore; guest-to-guest mesh signaling is relayed through the host over WebRTC. Pair rooms need one Firestore-assisted link. Topology changes keep host links open and rebuild guest links without Firestore signaling. The physics engine, lockstep and snapshot modes, checkpoint rules, and chat are unchanged.
 
-Solo rooms retain their join entry during a match so new guests can spectate. Duo rooms remove it at start and recreate the same code when returning to the lobby. The entry’s `lobby` status describes signaling availability; the actual match phase is sent over WebRTC. Spectating needs no Firestore rule changes. Refreshing requires rejoining; host departure ends the room. Abrupt browser closure or a network failure can still leave temporary signaling/entries because cleanup is best effort. Older v4 rooms and v5 rooms cannot connect to each other.
+Solo rooms retain their join entry during a match so new guests can spectate. Duo rooms remove it at start and recreate the same code when returning to the lobby. The entry’s `lobby` status describes signaling availability; the actual match phase is sent over WebRTC. Spectating needs no Firestore rule changes. Refreshing requires rejoining; solo host departure initiates backup migration. Abrupt browser closure or a network failure can still leave temporary signaling/entries because cleanup is best effort. Older v4 rooms and v5 rooms cannot connect to each other.
 
 The host keeps its request listener while the room is open, but unchanged listeners do not generate periodic document reads. Quick Match still sends HTTP heartbeats every two seconds; its v2 server keeps advertisements and capacity reservations in memory instead of fetching rooms from Firestore. Advertisements are advisory: the authenticated host makes the final admission decision, and the joining client checks that the advertised host matches the Firestore entry.
 
@@ -52,7 +52,7 @@ The compatibility command `tests/firestore-rules.cjs` runs the same current sign
 
 `src/resources/js/data_channel/rtc_configuration.js` supplies the existing STUN configuration. Add your TURN service to its `iceServers` if direct connections fail across restrictive networks. Use short-lived TURN credentials supplied by an appropriate backend for a public deployment; static browser code cannot keep a long-lived TURN password secret.
 
-Four-browser rooms default to a full mesh (six connections); the host can choose a three-connection star instead. Two-browser local pairs always use one connection. Mesh lockstep sends inputs directly between every pair; star lockstep relays complete input frames through the host. Host-only physics uses host snapshots in either layout. Mesh control events use full simulation/RNG checkpoints; this can produce a small position correction. Changing topology returns everyone to the lobby and rebuilds links after an acknowledgment handshake. A guest-to-guest failure returns to the lobby for retry or a host-selected star layout; actual guest departures use AI. Host departure ends the room. Abrupt closure can leave stale Firestore documents because cleanup is best effort.
+Four-browser rooms default to a full mesh (six connections); the host can choose a three-connection star instead. Two-browser local pairs always use one connection. Mesh lockstep sends inputs directly between every pair; star lockstep relays complete input frames through the host. Host-only physics uses host snapshots in either layout. Mesh control events use full simulation/RNG checkpoints; this can produce a small position correction. Changing topology returns everyone to the lobby and rebuilds links after an acknowledgment handshake. A guest-to-guest failure returns to the lobby for retry or a host-selected star layout; actual guest departures use AI. Solo host departure initiates backup migration. Abrupt closure can leave stale Firestore documents because cleanup is best effort.
 
 ## Local Firestore rules tests
 
@@ -113,8 +113,18 @@ Participants must reload after this first upgrade: pre-feature tabs cannot detec
 ## Manual host handoff
 
 1. In the Firebase project used by `online_2v2/config.js`, open Firestore Database → Rules.
-2. Replace the rules with this repository's updated `firestore.2v2.rules` and publish them. The only added rendezvous permission lets its current authenticated owner change `hostId` without changing other fields. Guests and outsiders cannot take ownership.
+2. Replace the rules with this repository's updated `firestore.2v2.rules` and publish them. The owner can transfer hosting in the lobby. Solo ownership changes also increment `term`; the separately designated backup can claim the next term for automatic recovery. Other guests and outsiders cannot take ownership.
 3. Deploy the rebuilt frontend and reload every participant before creating a room. No new configuration keys or service-account files are required, and the Quick Match server needs no additional change for this feature.
 4. In a connected lobby, use **Make host / 방장 위임 / 移交房主** next to another participant. The former host remains in the same room. During transfer the lobby is temporarily locked; controls return when the new connections are ready.
 
 The ownership update is atomic and keeps the same room code. A rejected write leaves the old host in place and displays an error. The new host receives the prior authoritative replay before ownership changes, and chat sequence numbers continue across the handoff. Host transfer is available only in the lobby, for solo and local-pair arrangements.
+
+## Deploying automatic solo host migration
+
+1. Publish this revision of `firestore.2v2.rules`. The solo rendezvous schema now includes `term`, `members` (at most four browser identities), and `backupId`. Only the owner can configure its backup roster; only that designated backup can claim the next ownership term after loss. Other room fields cannot be changed by a recovery claim.
+2. Deploy the updated Quick Match server. It rejects stale ownership-term advertisements and replaces listings after migration.
+3. Deploy the frontend, then reload every browser and create fresh rooms. The build compatibility check prevents mixed-build admission. Old rules reject creation of the new solo room metadata, so rules must be deployed first.
+
+Recovery checkpoints and incremental replay history use WebRTC only. Ownership listeners generate reads on entry changes, and backup/ownership changes generate occasional writes; there is no periodic Firestore recovery heartbeat. A failed backup or unavailable current checkpoint cannot safely preserve an ongoing match and produces a recovery error. No deployment is performed by build/test commands.
+
+`tests/signaling-rules.cjs` also supports `FIREBASE_AUTH_EMULATOR_HOST` and `FIRESTORE_EMULATOR_HOST` when using different local emulator ports. Always use a demo project for these tests.

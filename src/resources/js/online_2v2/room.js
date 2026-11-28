@@ -3,6 +3,7 @@ import { CLIENT_VERSION } from './client_version.js';
 import { SignalingStore } from './signaling_store.js';
 import { LobbyStore } from './lobby_store.js';
 import { HostTransfer } from './host_transfer.js';
+import { HostMigration } from './host_migration.js';
 import { RelaySignaling } from './relay_signaling.js';
 import { rtcConfiguration } from '../data_channel/rtc_configuration.js';
 import {
@@ -28,6 +29,7 @@ export class OnlineRoom {
     this.relay = new RelaySignaling(this);
     this.callbacks = callbacks;
     this.hostTransfer = new HostTransfer(this);
+    this.migration = new HostMigration(this);
     this.handoff = null;
     this.selfId = randomId();
     this.id = null;
@@ -158,6 +160,7 @@ export class OnlineRoom {
   }
   subscribe() {
     this.startReports();
+    this.migration?.sync();
     const roomId = this.id;
     this.unsubscribe = this.transport.watchRequests(
       roomId,
@@ -245,6 +248,8 @@ export class OnlineRoom {
     }
     this.reportReady();
     this.hostTransfer?.completeIfReady();
+    this.migration?.sync();
+    this.migration?.maybeReady();
     this.emit('change', data);
   }
   ready() {
@@ -278,6 +283,7 @@ export class OnlineRoom {
       (this.handoff && this.handoff.stage !== 'reconnecting')
     )
       return;
+    this.migration?.sync();
     const peers = requiredPeers(this.data, this.selfId).filter((id) =>
       this.connected(id)
     );
@@ -331,6 +337,7 @@ export class OnlineRoom {
       });
   }
   internalMessage(id, message) {
+    if (this.migration?.receive(id, message)) return true;
     if (this.hostTransfer?.receive(id, message)) return true;
     if (this.diagnostics?.receive(id, message)) return true;
     if (this.store?.receive && this.store.receive(id, message)) return true;
@@ -352,6 +359,7 @@ export class OnlineRoom {
       !this.isHost &&
       id === this.data.hostId
     ) {
+      if (this.migration?.lost()) return true;
       if (
         this.data.status === 'playing' &&
         (this.data.layout === 'pairs' ||
@@ -784,6 +792,12 @@ export class OnlineRoom {
     const peer = this.peers.get(id);
     if (this.closed || !peer || peer.notifiedClosed) return;
     peer.notifiedClosed = true;
+    if (this.migrating) {
+      this.migration.failed(
+        new Error('A participant disconnected during host migration.')
+      );
+      return;
+    }
     this.hostTransfer?.peerClosed(id);
     if (this.rebuildingTarget !== null) return;
     this.reportReady();
@@ -913,6 +927,7 @@ export class OnlineRoom {
   }
   async leave() {
     if (this.closed) return;
+    if (await this.migration?.leave()) return;
     const id = this.id,
       host = this.isHost;
     // Finish old-host cleanup before the remaining player/team republishes this code.
@@ -937,6 +952,7 @@ export class OnlineRoom {
     if (host) await this.transport.close(id);
   }
   shutdown() {
+    this.migration?.close();
     this.hostTransfer?.close();
     this.diagnostics?.clear();
     clearTimeout(this.joinTimer);

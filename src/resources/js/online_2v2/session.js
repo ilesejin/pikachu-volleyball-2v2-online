@@ -329,6 +329,7 @@ export class OnlineMatch {
     });
     if (!this.lockstep) this.sendState();
     else this.sendSpectatorState();
+    this.room.migration?.checkpoint(true);
     this.notify();
   }
   refreshRoster() {
@@ -358,6 +359,7 @@ export class OnlineMatch {
       });
   }
   peerOpened(id) {
+    if (this.room.migrating) return;
     if (
       this.room.isHost &&
       this.epoch &&
@@ -380,6 +382,84 @@ export class OnlineMatch {
         });
     }
     this.refreshRoster();
+    this.notify();
+  }
+  captureMigration() {
+    if (!this.epoch) return null;
+    return {
+      epoch: this.epoch,
+      frame: Math.max(0, this.frame),
+      settings: this.settings,
+      skins: this.skins,
+      checkpoint: captureCheckpoint(this.game, this.inputs, this.rng),
+      visual: captureSnapshot(
+        this.game,
+        this.epoch,
+        Math.max(0, this.frame),
+        this.phase,
+        []
+      ),
+    };
+  }
+  validMigration(state) {
+    return (
+      state &&
+      typeof state.epoch === 'string' &&
+      state.epoch.length <= 64 &&
+      Number.isSafeInteger(state.frame) &&
+      state.frame >= 0 &&
+      validSnapshot(state.visual, state.epoch, -1) &&
+      validCheckpoint(state.checkpoint, this.game, {
+        allowUnseeded: state.settings?.synchronization === 'host',
+      })
+    );
+  }
+  holdMigration() {
+    this.stopInputTimer();
+    this.releaseLocalKeys();
+    this.game.paused = true;
+  }
+  restoreMigration(state, epoch) {
+    if (!state) {
+      this.stop();
+      return;
+    }
+    if (!this.validMigration(state))
+      throw new Error('Invalid recovery checkpoint.');
+    const members = this.room.data.members;
+    const observing =
+      !this.room.isHost && !!members[this.room.selfId]?.spectator;
+    this.epoch = epoch;
+    if (observing) {
+      this.lockstep = null;
+      this.stopInputTimer();
+      this.matchSlots = [];
+      this.prepare(state.settings);
+      this.observing = true;
+    } else this.initialize(state.settings, members);
+    this.rng = restoreCheckpoint(this.game, this.inputs, state.checkpoint);
+    this.skins = state.skins;
+    const humans = Object.values(members).flatMap((member) => member.slots);
+    this.inputs.forEach((input) => input.reset());
+    this.frame = this.lastFrame = 0;
+    this.phase = state.visual.phase;
+    this.events = [];
+    const visual = {
+      ...state.visual,
+      epoch,
+      frame: 0,
+      events: [],
+      players: state.visual.players.map((player, slot) => ({
+        ...player,
+        isComputer: !humans.includes(slot),
+      })),
+    };
+    this.applySnapshot(visual);
+
+    if (this.lockstep) this.lockstep.paused = this.game.paused;
+    this.bindLocalKeys();
+    this.replay?.boundary(true);
+    if (observing) this.replay?.snapshot(visual);
     this.notify();
   }
   peerClosed(id) {
@@ -678,6 +758,7 @@ export class OnlineMatch {
           inputs.forEach((input, slot) => this.inputs[slot].push(input));
           this.withRng(() => this.step());
           this.sendSpectatorState();
+          this.room.migration?.checkpoint();
           this.events = [];
         },
       });
@@ -721,6 +802,7 @@ export class OnlineMatch {
     }
   }
   tick(fromInputTimer = false) {
+    if (this.room?.migrating) return;
     if (this.lockstep && !fromInputTimer) return;
     if (!this.room || this.room.closed || !this.epoch || this.observing) return;
     // Do not consume a power-hit edge while the input pipeline is full.
@@ -782,6 +864,7 @@ export class OnlineMatch {
       { ...packet, settings: this.settings, skins: this.skins },
       true
     );
+    this.room.migration?.checkpoint();
   }
   sendSpectatorState() {
     if (
@@ -813,7 +896,7 @@ export class OnlineMatch {
     ids.forEach((id) => this.room.send(id, packet, true));
   }
   message(id, message) {
-    if (!this.room || this.room.closed) return;
+    if (!this.room || this.room.closed || this.room.migrating) return;
     if (this.inputPacer?.receive(id, message)) return;
     if (
       message.type === 'frame-input' &&

@@ -108,6 +108,9 @@ export class QuickMatch {
           const packet = {
             action: 'publish',
             roomId: room.id,
+            ...(Number.isSafeInteger(room.migration?.owner?.term)
+              ? { ownershipTerm: room.migration.owner.term }
+              : {}),
             layout: room.data.layout,
             visibility: 'public',
             status: 'lobby',

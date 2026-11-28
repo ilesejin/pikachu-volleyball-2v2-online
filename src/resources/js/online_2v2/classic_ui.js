@@ -3,6 +3,7 @@ import { savePlayerName } from './preferences.js';
 import { translate, translateMessage } from './i18n.js';
 import { localStorageWrapper } from '../offline_version_js/utils/local_storage_wrapper.js';
 import { RoomChat } from './chat.js';
+import { MembershipLog } from './membership_log.js';
 import {
   playerName,
   playerNames,
@@ -339,6 +340,15 @@ export function setUpClassicUI({
       }
     );
   $('mute').addEventListener('change', volume);
+  const membershipLog = new MembershipLog();
+  function appendLog(text) {
+    const line = document.createElement('li');
+    line.textContent = text;
+    $('chat-log').appendChild(line);
+    while ($('chat-log').children.length > 100)
+      $('chat-log').firstChild.remove();
+    $('chat-log').scrollTop = $('chat-log').scrollHeight;
+  }
   let bubbleSequence = 0;
   function display(packet) {
     const prefix =
@@ -350,12 +360,7 @@ export function setUpClassicUI({
         ? t('Spectator', '관전')
         : t('Lobby', '대기실')) +
       ')';
-    const line = document.createElement('li');
-    line.textContent = prefix + ': ' + packet.text;
-    $('chat-log').appendChild(line);
-    while ($('chat-log').children.length > 100)
-      $('chat-log').firstChild.remove();
-    $('chat-log').scrollTop = $('chat-log').scrollHeight;
+    appendLog(prefix + ': ' + packet.text);
     const bubble = document.createElement('div');
     bubble.className = 'chat-box pre-wrap';
     const speech =
@@ -566,6 +571,7 @@ export function setUpClassicUI({
       }
       if (lastRoom !== (connected ? room.id : null)) {
         lastRoom = connected ? room.id : null;
+        if (!connected) membershipLog.reset();
         chat.reset();
         $('chat-log').replaceChildren();
         $('chat-bubbles').replaceChildren();
@@ -573,6 +579,14 @@ export function setUpClassicUI({
         document
           .querySelectorAll('[role="dialog"]')
           .forEach((el) => el.classList.add('hidden'));
+      }
+      for (const event of membershipLog.observe(room)) {
+        const message =
+          event.action === 'joined'
+            ? t('%NAME% joined the room.', '%NAME%님이 입장했습니다.')
+            : t('%NAME% left the room.', '%NAME%님이 퇴장했습니다.');
+        for (const name of event.member.names || [event.member.name])
+          appendLog(message.replace('%NAME%', name));
       }
       const current = formSettings();
       selected(

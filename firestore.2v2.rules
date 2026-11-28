@@ -8,16 +8,41 @@ service cloud.firestore {
       function owner() { return signedIn() && resource.data.hostId == request.auth.uid; }
       allow get: if signedIn();
       allow list: if false;
-      allow create: if signedIn() && request.resource.data.keys().hasOnly(['schema','hostId','layout','status'])
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['schema','hostId','layout','status','term','backupId','members'])
         && request.resource.data.hostId == request.auth.uid
         && request.resource.data.schema == 'pikavolley-2v2-v5'
-        && request.resource.data.layout in ['four','pairs'] && request.resource.data.status == 'lobby';
+        && request.resource.data.layout in ['four','pairs'] && request.resource.data.status == 'lobby'
+        && (request.resource.data.layout == 'pairs' || validRecovery(request.resource.data));
+      function validRecovery(data) {
+        return data.term is int && data.term >= 0
+          && data.members is list && data.members.size() >= 1 && data.members.size() <= 4
+          && data.members.toSet().size() == data.members.size()
+          && data.hostId in data.members
+          && data.backupId is string
+          && (data.backupId == '' || (data.backupId in data.members && data.backupId != data.hostId));
+      }
       // The current owner may hand the same lobby to another authenticated
       // participant chosen over WebRTC. No other metadata may change here.
-      allow update: if owner() && (request.resource.data == resource.data
-        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostId'])
-          && request.resource.data.hostId is string
-          && request.resource.data.hostId.size() > 0 && request.resource.data.hostId.size() <= 128));
+      allow update: if
+        (owner() && request.resource.data == resource.data)
+        || (owner() && resource.data.layout == 'pairs'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostId'])
+          && request.resource.data.hostId is string && request.resource.data.hostId.size() > 0 && request.resource.data.hostId.size() <= 128)
+        || (owner() && resource.data.layout == 'four' && validRecovery(request.resource.data)
+          && ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members','backupId']))
+            || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostId','backupId','term'])
+              && request.resource.data.hostId in resource.data.members
+              && request.resource.data.term == resource.data.term + 1)))
+        // Only the backup explicitly authorized by the old owner may recover.
+        // WebRTC failure detection is client-side; guests already trust each other.
+        || (signedIn() && resource.data.layout == 'four'
+          && resource.data.backupId == request.auth.uid
+          && request.resource.data.hostId == request.auth.uid
+          && request.resource.data.term == resource.data.term + 1
+          && request.resource.data.members == resource.data.members.removeAll([resource.data.hostId])
+          && request.resource.data.backupId == ''
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostId','term','members','backupId'])
+          && validRecovery(request.resource.data));
       allow delete: if signedIn() && (resource == null || owner());
       match /requests/{guestId} {
         function endpoint(data) { return signedIn() && request.auth.uid in [data.hostId, data.guestId]; }

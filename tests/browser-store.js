@@ -2,6 +2,7 @@
 class BrowserTestStore {
   constructor() {
     this.uid = 'test' + crypto.randomUUID().replace(/-/g, '');
+    if (!window.__PIKA_TEST_MIGRATION__) this.watchOwner = undefined;
   }
   async token() {
     return this.uid;
@@ -21,6 +22,32 @@ class BrowserTestStore {
   }
   publish(id, data) {
     return this.request('publish', { id, data });
+  }
+  watchOwner(id, receive, error) {
+    let last;
+    return this.poll(
+      'get',
+      { id },
+      (entry) => {
+        const signature = JSON.stringify(entry);
+        if (signature !== last) {
+          last = signature;
+          receive(entry);
+        }
+      },
+      error
+    );
+  }
+  configureBackup(id, members, backupId) {
+    return this.request('configureBackup', {
+      id,
+      members,
+      backupId,
+      actor: this.uid,
+    });
+  }
+  claimHost(id, expected) {
+    return this.request('claimHost', { id, expected, actor: this.uid });
   }
   transferHost(id, targetId) {
     return this.request('transferHost', { id, targetId, actor: this.uid });

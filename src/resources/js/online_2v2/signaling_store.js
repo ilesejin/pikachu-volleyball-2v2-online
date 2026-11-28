@@ -39,6 +39,56 @@ export class SignalingStore extends FirebaseIdentity {
       hostId: data.hostId,
       layout: data.layout,
       status: 'lobby',
+      ...(data.layout === 'four'
+        ? { term: 0, backupId: '', members: [data.hostId] }
+        : {}),
+    });
+  }
+  watchOwner(id, receive, error) {
+    return onSnapshot(
+      this.room(id),
+      (snapshot) => receive(snapshot.exists() ? snapshot.data() : null),
+      error
+    );
+  }
+  configureBackup(id, members, backupId) {
+    return runTransaction(this.db, async (transaction) => {
+      const ref = this.room(id),
+        snapshot = await transaction.get(ref);
+      if (
+        !snapshot.exists() ||
+        snapshot.data().hostId !== this.auth.currentUser.uid
+      )
+        throw new Error('The room owner changed. Rejoin the lobby.');
+      const data = snapshot.data();
+      if (
+        data.backupId === backupId &&
+        JSON.stringify(data.members) === JSON.stringify(members)
+      )
+        return;
+      transaction.update(ref, { members, backupId });
+    });
+  }
+  claimHost(id, expected) {
+    return runTransaction(this.db, async (transaction) => {
+      const ref = this.room(id),
+        snapshot = await transaction.get(ref);
+      if (!snapshot.exists()) throw new Error('The room has closed.');
+      const data = snapshot.data();
+      if (data.hostId !== expected.hostId || data.term !== expected.term)
+        return data;
+      if (data.backupId !== this.auth.currentUser.uid)
+        throw new Error('Only the designated backup may recover this room.');
+      const members = data.members.filter((uid) => uid !== data.hostId);
+      const next = {
+        ...data,
+        hostId: data.backupId,
+        term: data.term + 1,
+        members,
+        backupId: '',
+      };
+      transaction.set(ref, next);
+      return next;
     });
   }
   transferHost(id, targetId) {
@@ -47,7 +97,13 @@ export class SignalingStore extends FirebaseIdentity {
       const entry = await transaction.get(ref);
       if (!entry.exists() || entry.data().hostId !== this.auth.currentUser.uid)
         throw new Error('The room owner changed. Rejoin the lobby.');
-      transaction.update(ref, { hostId: targetId });
+      const data = entry.data();
+      transaction.update(ref, {
+        hostId: targetId,
+        ...(data.layout === 'four'
+          ? { term: (data.term || 0) + 1, backupId: '' }
+          : {}),
+      });
     }).catch((error) => {
       if (error.code === 'permission-denied')
         throw new Error(

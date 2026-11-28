@@ -34,14 +34,44 @@ function handle(data) {
       hostId: data.data.hostId,
       layout: data.data.layout,
       status: 'lobby',
+      ...(data.data.layout === 'four'
+        ? { term: 0, backupId: '', members: [data.data.hostId] }
+        : {}),
     });
     return {};
+  }
+  if (action === 'configureBackup') {
+    const entry = rooms.get(id);
+    if (entry?.hostId !== data.actor)
+      throw Error('Only owner configures backup');
+    Object.assign(entry, { members: data.members, backupId: data.backupId });
+    return {};
+  }
+  if (action === 'claimHost') {
+    const entry = rooms.get(id);
+    if (
+      entry?.hostId !== data.expected.hostId ||
+      entry.term !== data.expected.term
+    )
+      return entry;
+    if (entry.backupId !== data.actor) throw Error('Only backup claims');
+    entry.members = entry.members.filter((uid) => uid !== entry.hostId);
+    Object.assign(entry, {
+      hostId: data.actor,
+      term: entry.term + 1,
+      backupId: '',
+    });
+    return entry;
   }
   if (action === 'transferHost') {
     const entry = rooms.get(id);
     if (!entry || entry.hostId !== data.actor)
       throw Error('Only the owner may transfer');
     entry.hostId = data.targetId;
+    if (entry.layout === 'four') {
+      entry.term = (entry.term || 0) + 1;
+      entry.backupId = '';
+    }
     return {};
   }
   if (action === 'unpublish') {
@@ -391,6 +421,9 @@ async function tab(port, lang = 'en', injected = true, existingContext = null) {
   if (injected)
     await page.send('Page.addScriptToEvaluateOnNewDocument', {
       source:
+        (process.env.PIKA_MIGRATION_ONLY
+          ? 'window.__PIKA_TEST_MIGRATION__=true;\n'
+          : '') +
         fs.readFileSync(path.join(__dirname, 'browser-store.js'), 'utf8') +
         '\nwindow.__PIKA_TEST_MATCH_URL__=location.origin;',
     });
@@ -820,6 +853,248 @@ async function screenshot(page, name) {
       'Live Firebase configuration detected; live requests skipped. All room tests use local fixtures.'
     );
   const host = await tab(port);
+
+  if (process.env.PIKA_MIGRATION_ONLY) {
+    const noSave = (p) =>
+      p.ev(
+        'document.getElementById("auto-save-replay-checkbox").checked=false;document.getElementById("auto-save-replay-checkbox").dispatchEvent(new Event("change"))'
+      );
+    const enter = async (p, id) => {
+      await noSave(p);
+      await p.ev(
+        'document.getElementById("room-id").value=' + JSON.stringify(id)
+      );
+      await click(p, 'join');
+      await p.until(
+        '!__volley.room.closed && __volley.room.joinDetails===null && !!__volley.room.data.members[__volley.room.selfId]'
+      );
+    };
+    const cases = [
+      ['lockstep', 'mesh', 3, false, false],
+      ['lockstep', 'star', 4, true, false],
+      ['host', 'mesh', 4, false, true],
+      ['lockstep', 'mesh', 4, true, false],
+      ['host', 'star', 3, true, false],
+      ['lobby', 'mesh', 3, false, false],
+      ['lobby', 'star', 4, true, false],
+    ];
+    for (let index = 0; index < cases.length; index++) {
+      const [mode, topology, count, abrupt, hostSpectator] = cases[index];
+      const h = index === 0 ? host : await tab(port);
+      await noSave(h);
+      await h.ev(
+        'document.getElementById("topology").value=' +
+          JSON.stringify(topology) +
+          ';document.getElementById("synchronization").value=' +
+          JSON.stringify(mode === 'lobby' ? 'lockstep' : mode)
+      );
+      await click(h, 'create');
+      await h.until('!__volley.room.closed && __volley.room.isHost');
+      const code = await h.ev('__volley.room.id');
+      const oldId = await h.ev('__volley.room.selfId');
+      const oldName = await h.ev(
+        '__volley.room.data.members[__volley.room.selfId].name'
+      );
+      const pages = [];
+      for (let i = 1; i < count; i++) {
+        const p = await tab(port);
+        await enter(p, code);
+        pages.push(p);
+      }
+      await h.ev(
+        hostSpectator
+          ? '__volley.room.store.spectate()'
+          : '__volley.room.store.selectSlots(__volley.room.id,__volley.room.selfId,[0])'
+      );
+      for (let i = 0; i < pages.length; i++)
+        await pages[i].ev(
+          '__volley.room.store.selectSlots(__volley.room.id,__volley.room.selfId,[' +
+            (i + 1) +
+            '])'
+        );
+      if (
+        (mode === 'host' && hostSpectator) ||
+        (mode === 'lockstep' && count === 4 && topology === 'mesh')
+      ) {
+        const backup = [...pages]; // Resolve IDs rather than tab creation order.
+        const assignments = await Promise.all(
+          backup.map(async (p) => ({
+            p,
+            id: await p.ev('__volley.room.selfId'),
+          }))
+        );
+        assignments.sort((a, b) => a.id.localeCompare(b.id));
+        await assignments[0].p.ev('__volley.room.store.spectate()');
+      }
+      await h.until(
+        '__volley.room.ready() && Object.values(__volley.room.data.members).every(m=>m.connected)'
+      );
+      await h.ev('__volley.room.migration.tail');
+      const notices = await h.ev(
+        'document.getElementById("chat-log").textContent'
+      );
+      assert.ok(notices.includes('joined the room.'));
+      await h.ev(
+        '__volley.room.acceptData(JSON.parse(JSON.stringify(__volley.room.data)))'
+      );
+      assert.equal(
+        await h.ev('document.getElementById("chat-log").textContent'),
+        notices,
+        'Readiness updates must not duplicate joins'
+      );
+      if (mode !== 'lobby') {
+        await click(h, 'start');
+        await h.until('__volley.session.frame>30');
+        await h.ev('__volley.session.pause()');
+        await h.until('__volley.session.phase==="paused"');
+        await h.ev(
+          '__volley.game.scores=[3,2];__volley.room.migration.checkpoint(true)'
+        );
+        await h.until(
+          '__volley.room.migration.acked>0 && !__volley.room.migration.sending'
+        );
+      } else {
+        await h.ev('__volley.room.migration.checkpoint(true)');
+        await h.until('__volley.room.migration.acked>0');
+      }
+      const targetId = await h.ev('__volley.room.migration.owner.backupId');
+      const ids = await Promise.all(
+        pages.map((p) => p.ev('__volley.room.selfId'))
+      );
+      const target = pages[ids.indexOf(targetId)];
+      assert.ok(target, 'Designated backup is an existing member');
+      if (mode !== 'lobby')
+        await target.until(
+          '__volley.room.migration.backup?.state?.visual.phase==="paused" && __volley.room.migration.backup.state.visual.scores[0]===3'
+        );
+      if (abrupt)
+        await browser.send('Target.closeTarget', { targetId: h.targetId });
+      else await click(h, 'leave');
+      await target.until(
+        '__volley.room.isHost && !__volley.room.closed && !__volley.room.migrating && !__volley.room.handoff && __volley.room.ready()',
+        45000
+      );
+      for (const p of pages) {
+        await p.until(
+          '!__volley.room.migrating && !__volley.room.closed && __volley.room.data.hostId===' +
+            JSON.stringify(targetId),
+          45000
+        );
+        assert.equal(await p.ev('__volley.room.id'), code);
+        assert.equal(
+          await p.ev(
+            '!!__volley.room.data.members[' + JSON.stringify(oldId) + ']'
+          ),
+          false
+        );
+        assert.ok(
+          (
+            await p.ev('document.getElementById("chat-log").textContent')
+          ).includes(oldName + ' left the room.')
+        );
+        if (mode !== 'lobby') {
+          assert.deepEqual(await p.ev('__volley.game.scores'), [3, 2]);
+          assert.equal(await p.ev('__volley.session.phase'), 'paused');
+          assert.equal(await p.ev('__volley.game.players[0].isComputer'), true);
+        } else assert.equal(await p.ev('__volley.room.data.status'), 'lobby');
+      }
+      await target.ev(
+        'document.getElementById("chat-input").value="Host migration chat";document.getElementById("send-btn").click()'
+      );
+      for (const p of pages)
+        await p.until(
+          'document.getElementById("chat-log").textContent.includes("Host migration chat")'
+        );
+      if (mode !== 'lobby') {
+        await target.ev('__volley.session.pause()');
+        for (const p of pages)
+          await p.until(
+            '__volley.session.phase==="playing" && Math.max(__volley.session.frame,__volley.session.lastFrame)>5'
+          );
+        assert.ok(
+          JSON.parse(
+            await target.ev('__volley.session.replay.text()')
+          ).pack.events.some((e) => e.type === 'step')
+        );
+      }
+      if (index === 0) {
+        const late = await tab(port);
+        const epoch = await target.ev('__volley.session.epoch');
+        await enter(late, code);
+        await late.until(
+          '__volley.session.observing && __volley.session.lastFrame>1'
+        );
+        assert.equal(await late.ev('__volley.session.epoch'), epoch);
+        assert.equal(await late.ev('__volley.room.data.visibility'), 'private');
+        pages.push(late);
+      }
+      if (index === 0 || (mode === 'host' && topology === 'mesh')) {
+        await target.ev('__volley.session.pause()');
+        await target.until('__volley.session.phase==="paused"');
+        const text = await target.ev('__volley.session.replay.text()');
+        const expected = await target.ev(
+          '({players:__volley.game.players.map(p=>[p.x,p.y,p.isComputer]),ball:[__volley.game.physics.ball.x,__volley.game.physics.ball.y],scores:__volley.game.scores})'
+        );
+        const viewer = await tab(port);
+        await viewer.send('Page.navigate', {
+          url: `http://127.0.0.1:${server.address().port}/en/replay/`,
+        });
+        await viewer.until('!!window.__replayPlayer');
+        await viewer.ev(
+          '(()=>{const f=new File([' +
+            JSON.stringify(text) +
+            '],"migrated.txt",{type:"application/json"});const dt=new DataTransfer();dt.items.add(f);const input=document.getElementById("file-input");input.files=dt.files;input.dispatchEvent(new Event("change"));})()'
+        );
+        await viewer.until('!!window.__replay?.doubles');
+        await viewer.ev(
+          '__replay.ticker.stop();__replay.doubles.seek(__replay.doubles.events.length)'
+        );
+        assert.deepEqual(
+          await viewer.ev(
+            '({players:__replay.pikaVolley.players.map(p=>[p.x,p.y,p.isComputer]),ball:[__replay.pikaVolley.physics.ball.x,__replay.pikaVolley.physics.ball.y],scores:__replay.pikaVolley.scores})'
+          ),
+          expected,
+          'Migrated authoritative replay must reproduce its final state'
+        );
+        await browser.send('Target.closeTarget', { targetId: viewer.targetId });
+        await target.ev('__volley.session.pause()');
+      }
+      await screenshot(target, 'migration-' + mode + '-' + topology + '.png');
+      // Further host departures must keep promoting until only one remains.
+      const remaining = pages.filter((p) => p !== target);
+      await click(target, 'leave');
+      for (const p of remaining)
+        await p.until(
+          '!__volley.room.migrating && !__volley.room.closed',
+          45000
+        );
+      for (const p of remaining) {
+        if (await p.ev('__volley.room.closed')) continue;
+        await click(p, 'leave');
+        for (const q of remaining.filter((q) => q !== p)) {
+          if (!(await q.ev('__volley.room.closed')))
+            await q.until('!__volley.room.migrating', 45000);
+        }
+      }
+      for (const p of pages)
+        await browser.send('Target.closeTarget', { targetId: p.targetId });
+      if (!abrupt)
+        await browser.send('Target.closeTarget', { targetId: h.targetId });
+      console.log(
+        'Migration passed:',
+        mode,
+        topology,
+        count,
+        abrupt ? 'abrupt' : 'graceful',
+        hostSpectator ? 'spectating host' : 'active host'
+      );
+    }
+    assert.deepEqual(errors, []);
+    console.log(
+      'Automatic migration and membership chat notices passed. All browsers were muted.'
+    );
+    return;
+  }
 
   if (process.env.PIKA_SPECTATOR_ONLY) {
     assert.ok(matchmakingApp, 'A local Quick Match fixture is required');

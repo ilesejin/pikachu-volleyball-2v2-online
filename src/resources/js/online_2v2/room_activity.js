@@ -42,6 +42,9 @@ export class RoomActivity {
     return {
       active: true,
       roomId: room.id,
+      ...(Number.isSafeInteger(room.migration?.owner?.term)
+        ? { ownershipTerm: room.migration.owner.term }
+        : {}),
       visibility: room.data.visibility || 'private',
       status: room.data.status,
       ...(room.data.layout === 'four' &&

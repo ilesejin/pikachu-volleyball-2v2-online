@@ -24,10 +24,10 @@ export class RoomChat {
   sync() {
     if (this.roomId !== this.room.id) this.reset();
     if (this.hostId !== this.room.data?.hostId) {
-      this.sequence = this.lastSequence = Math.max(
-        this.sequence,
-        this.lastSequence
-      );
+      this.sequence = Math.max(this.sequence, this.lastSequence);
+      // The new host may not have received the old host's final chat packet.
+      // Dedupe within each authenticated host connection, not across owners.
+      this.lastSequence = 0;
       this.hostId = this.room.data?.hostId;
     }
   }

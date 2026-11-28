@@ -47,7 +47,7 @@ export class ReplayRecorder {
     }
   }
   boundary(force = false) {
-    if (this.inFrame) return;
+    if (this.inFrame || (this.session.room?.migrating && !force)) return;
     this.sync();
     const s = this.session;
     if (!this.pack || !s.epoch || (!s.room.isHost && !s.lockstep)) return;
