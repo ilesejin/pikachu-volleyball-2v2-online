@@ -854,6 +854,261 @@ async function screenshot(page, name) {
     );
   const host = await tab(port);
 
+  if (process.env.PIKA_MATCH_LAYOUT_ONLY) {
+    const noSave = (p) =>
+      p.ev(
+        'document.getElementById("auto-save-replay-checkbox").checked=false;document.getElementById("auto-save-replay-checkbox").dispatchEvent(new Event("change"))'
+      );
+    const metrics = async (p, width, height) => {
+      await p.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await p.until(
+        'Math.abs(window.innerWidth-' +
+          width +
+          ')<2 && Math.abs(window.innerHeight-' +
+          height +
+          ')<2'
+      );
+      await delay(150);
+    };
+    await metrics(host, 1440, 900);
+    await noSave(host);
+    await click(host, 'create');
+    await host.until('!__volley.room.closed');
+    const code = await host.ev('__volley.room.id');
+    const guest = await tab(port, 'ko');
+    await noSave(guest);
+    await join(guest, code, '2');
+    await host.ev(
+      '__volley.room.store.selectSlots(__volley.room.id,__volley.room.selfId,[0])'
+    );
+    await guest.ev(
+      '__volley.room.store.selectSlots(__volley.room.id,__volley.room.selfId,[2])'
+    );
+    await host.until(
+      '__volley.room.ready() && Object.values(__volley.room.data.members).every(m=>m.connected)'
+    );
+    await host.ev('window.scrollTo(0,document.documentElement.scrollHeight)');
+    await click(host, 'start');
+    await host.until('__volley.session.frame>35');
+    await host.ev('__volley.session.pause()');
+    await guest.until('__volley.session.phase==="paused"');
+    const state =
+      '__volley.game.players.map(p=>[p.x,p.y,p.xVelocity,p.yVelocity,p.state,p.isComputer])';
+    const physics = await host.ev(
+      'JSON.stringify({players:' +
+        state +
+        ',ball:__volley.game.physics.ball,scores:__volley.game.scores,rng:__volley.session.rng.state()})'
+    );
+    const geometry = `(()=>{const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom}};return {canvas:rect('game-canvas'),stage:rect('flex-container'),composer:rect('match-chat-composer'),history:rect('chat-history'),log:rect('chat-log'),scrollY:scrollY,documentHeight:document.scrollingElement.scrollHeight,viewportHeight:innerHeight,viewportWidth:innerWidth,sidebar:document.getElementById('flex-container').classList.contains('match-sidebar'),open:document.getElementById('chat-history').open,roomHidden:getComputedStyle(document.getElementById('room-panel')).display==='none'}})()`;
+    const stable = (a, b) => {
+      for (const key of ['x', 'y', 'w', 'h'])
+        assert.ok(
+          Math.abs(a.canvas[key] - b.canvas[key]) < 1.1,
+          'Court ' + key + ' changed: ' + JSON.stringify({ a, b })
+        );
+    };
+    for (const [width, height] of [
+      [1440, 900],
+      [1024, 768],
+      [960, 540],
+      [640, 360],
+      [390, 844],
+      [844, 390],
+      [1440, 320],
+    ]) {
+      await metrics(host, width, height);
+      await host.until(
+        'document.documentElement.classList.contains("match-view")'
+      );
+      const before = await host.ev(geometry);
+      assert.equal(before.scrollY, 0);
+      assert.ok(
+        before.documentHeight <= height + 1,
+        'Page scrolls: ' + JSON.stringify(before)
+      );
+      assert.ok(before.canvas.w > 0 && before.canvas.h > 0);
+      assert.ok(
+        before.canvas.x >= 0 &&
+          before.canvas.y >= 0 &&
+          before.canvas.right <= width + 1 &&
+          before.canvas.bottom <= height + 1,
+        JSON.stringify(before)
+      );
+      assert.ok(before.composer.bottom <= height + 1);
+      assert.equal(before.roomHidden, true);
+      assert.ok(Math.abs(before.canvas.w / before.canvas.h - 680 / 304) < 0.01);
+      if (before.sidebar)
+        assert.ok(before.history.x >= before.canvas.right && before.open);
+      await host.ev('document.activeElement?.blur()');
+      await key(host, 'Space', 'keyDown');
+      await key(host, 'Space', 'keyUp');
+      assert.equal(await host.ev('document.activeElement.id'), 'chat-input');
+      await host.send('Input.insertText', { text: 'Chat ' + width });
+      stable(before, await host.ev(geometry));
+      await key(host, 'Enter', 'keyDown');
+      await key(host, 'Enter', 'keyUp');
+      stable(before, await host.ev(geometry));
+      await guest.until(
+        'document.getElementById("chat-log").textContent.includes("Chat ' +
+          width +
+          '")'
+      );
+      await host.ev(
+        'for(let i=0;i<100;i++){const li=document.createElement("li");li.textContent="Long chat line "+i+" "+"a".repeat(150);document.getElementById("chat-log").appendChild(li);}document.getElementById("chat-log").scrollTop=999999'
+      );
+      if (!before.sidebar) {
+        await host.ev(
+          'document.querySelector("#chat-history > summary").click()'
+        );
+        await delay(80);
+        assert.equal(
+          await host.ev('document.getElementById("chat-history").open'),
+          true
+        );
+      }
+      stable(before, await host.ev(geometry));
+      assert.ok(
+        await host.ev(
+          'document.getElementById("chat-log").clientHeight>0 && document.getElementById("chat-log").scrollHeight>document.getElementById("chat-log").clientHeight'
+        )
+      );
+      await host.ev('document.getElementById("network-diagnostics").open=true');
+      await delay(80);
+      stable(before, await host.ev(geometry));
+      await host.ev(
+        'document.getElementById("network-diagnostics").open=false'
+      );
+      await host.send('Input.dispatchMouseEvent', {
+        type: 'mouseWheel',
+        x: 10,
+        y: 100,
+        deltaX: 0,
+        deltaY: 400,
+      });
+      await delay(80);
+      stable(before, await host.ev(geometry));
+      assert.equal(await host.ev('window.scrollY'), 0);
+      const historyBounds = await host.ev(geometry);
+      assert.ok(historyBounds.log.bottom <= historyBounds.history.bottom + 1);
+      for (const [button, dialog] of [
+        ['court-submenu-btn', 'match-settings-dialog'],
+        ['controls-open-btn', 'controls-dialog'],
+      ]) {
+        await click(host, button);
+        stable(before, await host.ev(geometry));
+        assert.equal(await host.ev('window.scrollY'), 0);
+        assert.ok(
+          await host.ev(
+            `(()=>{const el=document.getElementById('${dialog}'),r=el.getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight+1})()`
+          )
+        );
+        await host.ev(
+          `document.querySelector('#${dialog} [data-close]').click()`
+        );
+      }
+      await screenshot(host, 'match-layout-' + width + 'x' + height + '.png');
+      if (!before.sidebar)
+        await host.ev(
+          'document.querySelector("#chat-history > summary").click()'
+        );
+    }
+    assert.equal(
+      await host.ev(
+        'JSON.stringify({players:' +
+          state +
+          ',ball:__volley.game.physics.ball,scores:__volley.game.scores,rng:__volley.session.rng.state()})'
+      ),
+      physics,
+      'Layout and chat must not change paused physics'
+    );
+    const spectator = await tab(port, 'zh');
+    await noSave(spectator);
+    await spectator.ev(
+      'document.getElementById("room-id").value=' + JSON.stringify(code)
+    );
+    await click(spectator, 'join');
+    await spectator.until(
+      '__volley.session.observing && document.documentElement.classList.contains("match-view")'
+    );
+    await metrics(spectator, 390, 600);
+    assert.equal(await spectator.ev('window.scrollY'), 0);
+    await click(host, 'back-lobby');
+    for (const p of [host, guest, spectator])
+      await p.until(
+        '!document.documentElement.classList.contains("match-view") && !__volley.session.epoch'
+      );
+    assert.equal(
+      await host.ev('document.getElementById("room-panel").hidden'),
+      false
+    );
+    assert.notEqual(
+      await host.ev('getComputedStyle(document.documentElement).overflowY'),
+      'hidden'
+    );
+    await click(host, 'court-submenu-btn');
+    await host.ev('document.getElementById("court-width").value="432"');
+    await click(host, 'settings-apply');
+    await host.until(
+      'document.getElementById("court-width").value==="432" && __volley.room.ready()'
+    );
+    await click(host, 'start');
+    await host.until('__volley.session.frame>5');
+    assert.ok(
+      await host.ev(
+        '(()=>{const r=document.getElementById("game-canvas").getBoundingClientRect();return Math.abs(r.width/r.height-864/304)<0.01})()'
+      )
+    );
+    await click(host, 'back-lobby');
+    await click(guest, 'leave');
+    await click(spectator, 'leave');
+    await click(host, 'leave');
+    // Pair chat has an extra speaker selector, which must fit on short screens.
+    for (const p of [host, guest])
+      await p.ev(
+        'document.getElementById("layout").value="pairs";document.getElementById("layout").dispatchEvent(new Event("change"))'
+      );
+    await click(host, 'create');
+    await selectSlot(host, '0,1');
+    await join(guest, await host.ev('__volley.room.id'), '2,3');
+    await host.until('__volley.room.ready()');
+    await click(host, 'start');
+    await guest.until('__volley.session.frame>5');
+    for (const [width, height] of [
+      [390, 600],
+      [390, 300],
+      [844, 390],
+    ]) {
+      await metrics(guest, width, height);
+      const bounds = await guest.ev(geometry);
+      assert.ok(bounds.canvas.bottom <= bounds.composer.y + 1);
+      assert.ok(bounds.composer.bottom <= height + 1);
+      assert.equal(bounds.scrollY, 0);
+      assert.equal(
+        await guest.ev('document.getElementById("chat-speaker-label").hidden'),
+        false
+      );
+      await click(guest, 'chat-open-btn');
+      assert.equal(await guest.ev('document.activeElement.id'), 'chat-input');
+      stable(bounds, await guest.ev(geometry));
+      await key(guest, 'Enter', 'keyDown');
+      await key(guest, 'Enter', 'keyUp');
+    }
+    await screenshot(guest, 'match-layout-pairs-844x390.png');
+    await click(host, 'back-lobby');
+    await click(guest, 'leave');
+    await click(host, 'leave');
+    assert.deepEqual(errors, []);
+    console.log(
+      'Match layout passed: fixed court, viewport fitting, chat focus/send/history/diagnostics, spectator, resize, court widths, unchanged physics, and restored lobby scrolling. Chrome was muted.'
+    );
+    return;
+  }
+
   if (process.env.PIKA_MIGRATION_ONLY) {
     const noSave = (p) =>
       p.ev(

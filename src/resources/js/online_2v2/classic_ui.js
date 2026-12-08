@@ -4,6 +4,7 @@ import { translate, translateMessage } from './i18n.js';
 import { localStorageWrapper } from '../offline_version_js/utils/local_storage_wrapper.js';
 import { RoomChat } from './chat.js';
 import { MembershipLog } from './membership_log.js';
+import { MatchLayout } from './match_layout.js';
 import {
   playerName,
   playerNames,
@@ -22,6 +23,7 @@ export function setUpClassicUI({
 }) {
   const $ = (id) => document.getElementById(id);
   const t = translate;
+  const matchLayout = new MatchLayout(renderer);
   let showPlayerLabels =
     localStorageWrapper.get('pv-online-player-labels') === 'always';
   let pending = null,
@@ -59,7 +61,7 @@ export function setUpClassicUI({
     const focus = $(id).querySelector(
       'input:not([hidden]),select:not([hidden]),button'
     );
-    if (focus) focus.focus();
+    if (focus) focus.focus({ preventScroll: true });
   }
   function formSettings() {
     return {
@@ -394,7 +396,8 @@ export function setUpClassicUI({
     session.releaseLocalKeys();
     $('chat-input-and-send-btn-container').classList.remove('hidden');
     $('chat-open-btn-and-chat-disabling-btn-container').classList.add('hidden');
-    $('chat-input').focus();
+    $('chat-input').focus({ preventScroll: true });
+    matchLayout.schedule();
   };
   $('chat-open-btn').addEventListener('click', openChat);
   $('send-btn').addEventListener('click', () => {
@@ -511,6 +514,7 @@ export function setUpClassicUI({
       const connected = !room.closed;
       $('before-connection').hidden = connected;
       $('flex-container').hidden = !connected;
+      matchLayout.update(connected && !!session.epoch, connected);
       $('match-dropdown-btn').disabled =
         !connected || !room.isHost || !!room.handoff;
       $('synchronization').disabled = !room.isHost;

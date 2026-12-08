@@ -129,6 +129,8 @@ Commit the synchronized files and `offline-engine.manifest.json` together. If th
 
 Automated browser tests launch Chrome with audio muted.
 
+During a match, the court, menu, ping indicator and chat input fit inside the visible browser viewport. Room details and page notices return when the lobby opens. Chat history stays open in a bounded sidebar on wide screens; on smaller screens its summary opens an overlay. History, expanded diagnostics and settings dialogs scroll internally without moving the court. The layout also follows visual-viewport changes such as an on-screen keyboard; physics coordinates and renderer resolution stay unchanged. `npm run test:layout` checks muted local WebRTC matches across desktop and phone-sized viewports, solo/pair chat, spectators, settings dialogs, court widths and restoration of lobby scrolling.
+
 Submitting an empty or whitespace-only chat closes the chat input without sending a message. Player position labels hide with the Game start! message by default. Use **Options → Player position labels → Always show** to keep them visible; this preference is saved locally and does not affect other players or restart the match. Clouds travel across the full configured court width.
 
 The active page templates are `src/en/index.html`, `src/ko/index.html`, and `src/zh/index.html`. The build publishes them as `/en/`, `/ko/`, and `/zh/`; the old duplicate templates have been removed. Credits, related-version links, source links, release placeholders, and update-history pages match the offline 2v2 edition.
